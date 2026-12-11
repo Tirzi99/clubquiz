@@ -1,13 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
-import { CLUBS } from "./clubs.js";
+import { CLUBS, LEAGUES } from "./clubs.js";
+import { SEED } from "./seed.js";
 
-const MODEL = "claude-sonnet-5-5";
-const MCQ_LIMIT = [7, 8, 10], TEXT_LIMIT = 25;
-const BASE = { mcq: [100, 150, 250], text: [150, 250, 400] };
-const MAX_GEN_PER_DAY = 40;
-const PLAN = [[1, 7], [2, 8], [3, 5]];
+const MCQ_LIMIT = [7, 8, 10], TEXT_LIMIT = 25, PLAN = [[1, 7], [2, 8], [3, 5]], MIN_READY = 20;
 
-/* ---------- أدوات ---------- */
 const norm = s => String(s).toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f\u064B-\u065F\u0670\u0640]/g, "")
   .replace(/[إأآٱ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/[^\p{L}\p{N}]+/gu, "");
 function lev(a, b) {
@@ -18,115 +14,154 @@ function lev(a, b) {
 }
 function judge(input, answers) {
   const x = norm(String(input || "").slice(0, 40)); if (!x) return false;
-  return answers.some(a => { const y = norm(a); if (!y) return false; if (x === y || (y.length >= 4 && x.length <= y.length + 14 && x.includes(y))) return true;
+  return answers.some(a => { const y = norm(a); if (!y) return false;
+    if (x === y || (y.length >= 4 && x.length <= y.length + 14 && x.includes(y))) return true;
     const tol = y.length >= 9 ? 2 : y.length >= 5 ? 1 : 0; return tol > 0 && lev(x, y) <= tol; });
 }
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-const hash = s => { let h = 5381; for (const c of s) h = ((h << 5) + h + c.charCodeAt(0)) | 0; return (h >>> 0).toString(36); };
 const json = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { "content-type": "application/json" } });
 const BAD_NICK = ["كس", "زب", "عرص", "نيك", "شرموط", "قحبه", "fuck", "shit", "bitch", "dick", "pussy", "porn", "nigger"];
 const nickOk = n => { const t = norm(n); return !BAD_NICK.some(w => t.includes(norm(w))) && !/https?:|www\.|@|\d{7,}/i.test(n); };
 
-/* ---------- توليد الأسئلة ---------- */
-function prompt(c) {
-  return `Club: ${c.en} (${c.ar}), ${c.g}.
-Write 36 football quiz questions in Arabic about this club: 12 of difficulty 1 (famous facts: trophies, stadium, nickname, star players, colours), 12 of difficulty 2 (managers, notable transfers, records, famous seasons), 12 of difficulty 3 (deep match details: who scored in famous matches such as finals and derbies, which player came on as a substitute for whom in a famous match, whether a famous sending-off was a straight red card or two yellow cards, who captained the side in a final, who assisted a famous goal, etc.).
-STRICT RULES: include only facts you are highly confident are true and well documented; if unsure, write a different question. Never ask for exact minutes or obscure matches. Every question must have exactly one unambiguous answer that cannot change over time; mention the season or year in the question when needed. About 30% should be type "text" (short typed answer: a person's name, a number or a place) and the rest "mcq" with exactly 4 plausible options. For text answers give in "x" 2-6 accepted variants (Arabic and English spellings, surname only).
-Return ONLY a JSON array, no prose. Objects: {"t":"mcq","d":1,"q":"...","o":["..","..","..",".."],"a":0} or {"t":"text","d":2,"q":"...","a":"..","x":[".."]}`;
-}
-function valid(q) {
-  if (!q || typeof q.q !== "string" || q.q.length < 8 || ![1, 2, 3].includes(q.d)) return false;
-  if (q.t === "mcq") return Array.isArray(q.o) && q.o.length === 4 && new Set(q.o).size === 4 && q.o.every(o => typeof o === "string" && o) && Number.isInteger(q.a) && q.a >= 0 && q.a < 4;
-  if (q.t === "text") return typeof q.a === "string" && q.a.length > 0 && (q.x === undefined || Array.isArray(q.x));
-  return false;
+function clean(it) {
+  if (!it || !CLUBS.some(c => c.id === it.club)) return null;
+  const d = +it.d, t = it.t, q = String(it.q || "").trim(), a = String(it.a ?? "").trim();
+  if (![1, 2, 3].includes(d) || q.length < 6 || !a) return null;
+  if (t === "mcq") {
+    const o = Array.isArray(it.o) ? it.o.map(s => String(s).trim()) : [];
+    if (o.length !== 4 || new Set(o).size !== 4 || !o.includes(a)) return null;
+    return { club: it.club, t, d, q, o, a, x: [], v: it.v ? 1 : 0 };
+  }
+  if (t === "text") return { club: it.club, t, d, q, o: [], a, x: (Array.isArray(it.x) ? it.x : []).map(s => String(s).trim()).filter(Boolean).slice(0, 8), v: it.v ? 1 : 0 };
+  return null;
 }
 
 export class Hub extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.sess = new Map(); this.gens = new Map(); this.hits = new Map();
+    this.sess = new Map(); this.hits = new Map(); this.fails = new Map();
     this.sql = ctx.storage.sql;
-    this.sql.exec("CREATE TABLE IF NOT EXISTS pool(qid TEXT PRIMARY KEY, club TEXT, json TEXT, rep INTEGER DEFAULT 0)");
-    this.sql.exec("CREATE TABLE IF NOT EXISTS scores(club TEXT, nick TEXT, score INTEGER, ts INTEGER, PRIMARY KEY(club,nick))");
-    this.sql.exec("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v INTEGER)");
+    const x = s => this.sql.exec(s);
+    x("CREATE TABLE IF NOT EXISTS qs(id INTEGER PRIMARY KEY AUTOINCREMENT, club TEXT, t TEXT, d INTEGER, q TEXT, o TEXT, a TEXT, x TEXT, status TEXT DEFAULT 'pending', rep INTEGER DEFAULT 0, v INTEGER DEFAULT 0)");
+    x("CREATE TABLE IF NOT EXISTS board(club TEXT, nick TEXT, score INTEGER, time REAL, ts INTEGER, PRIMARY KEY(club,nick))");
+    x("CREATE TABLE IF NOT EXISTS ch(id TEXT PRIMARY KEY, club TEXT, qids TEXT, nick TEXT, score INTEGER, max INTEGER)");
+    x("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v INTEGER)");
+    if (!this.sql.exec("SELECT v FROM meta WHERE k='seeded'").toArray().length) {
+      for (const it of SEED) { const c = clean(it); if (c) this.ins(c, "pending"); }
+      this.sql.exec("INSERT INTO meta(k,v) VALUES('seeded',1)");
+    }
   }
-  good(club) { return this.sql.exec("SELECT qid, json FROM pool WHERE club=? AND rep<2", club).toArray(); }
-  async generate(c) {
-    const day = new Date().toISOString().slice(0, 10), k = "gen:" + day;
-    const used = (this.sql.exec("SELECT v FROM meta WHERE k=?", k).toArray()[0] || { v: 0 }).v;
-    if (used >= MAX_GEN_PER_DAY) throw new Error("limit");
-    this.sql.exec("INSERT INTO meta(k,v) VALUES(?,1) ON CONFLICT(k) DO UPDATE SET v=v+1", k);
-    const r = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-api-key": this.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: MODEL, max_tokens: 9000, system: "You are a meticulous football historian who writes accurate quiz questions.", messages: [{ role: "user", content: prompt(c) }] }),
-    });
-    if (!r.ok) throw new Error("api " + r.status);
-    const d = await r.json();
-    let t = (d.content || []).map(b => b.text || "").join("").replace(/```json|```/g, "").trim();
-    const arr = JSON.parse(t.slice(t.indexOf("["), t.lastIndexOf("]") + 1));
-    for (const q of arr) if (valid(q)) this.sql.exec("INSERT OR IGNORE INTO pool(qid,club,json) VALUES(?,?,?)", c.id + ":" + hash(q.q), c.id, JSON.stringify(q));
-  }
-  async ensure(c) {
-    if (this.good(c.id).length >= 24) return;
-    if (!this.gens.has(c.id)) this.gens.set(c.id, this.generate(c).finally(() => this.gens.delete(c.id)));
-    try { await this.gens.get(c.id); } catch (e) { if (this.good(c.id).length < 14) throw e; }
-  }
-  pick(c) {
-    const rows = shuffle(this.good(c.id).map(r => ({ id: r.qid, ...JSON.parse(r.json) })));
-    const out = [];
+  ins(c, status) { this.sql.exec("INSERT INTO qs(club,t,d,q,o,a,x,status,v) VALUES(?,?,?,?,?,?,?,?,?)", c.club, c.t, c.d, c.q, JSON.stringify(c.o), c.a, JSON.stringify(c.x), status, c.v); }
+  row(r) { return { ...r, o: JSON.parse(r.o), x: JSON.parse(r.x) }; }
+  live(club) { return this.sql.exec("SELECT * FROM qs WHERE club=? AND status='approved' AND rep<2", club).toArray().map(r => this.row(r)); }
+  limit(q) { return q.t === "mcq" ? MCQ_LIMIT[q.d - 1] : TEXT_LIMIT; }
+  prep(q) { return q.t === "mcq" ? { ...q, o: shuffle(q.o) } : q; }
+  pick(club) {
+    const rows = shuffle(this.live(club)), out = [];
     for (const [d, n] of PLAN) out.push(...rows.filter(q => q.d === d).slice(0, n));
     for (const q of rows) { if (out.length >= 20) break; if (!out.includes(q)) out.push(q); }
-    return out.slice(0, 20).sort((a, b) => a.d - b.d).map(q => {
-      if (q.t === "mcq") { const o = shuffle(q.o.map((t, i) => ({ t, ok: i === q.a }))); return { ...q, o: o.map(x => x.t), a: o.findIndex(x => x.ok) }; }
-      return q;
-    });
+    return out.slice(0, 20).sort((a, b) => a.d - b.d).map(q => this.prep(q));
   }
-  limit(q) { return q.t === "mcq" ? MCQ_LIMIT[q.d - 1] : TEXT_LIMIT; }
+  admin(req, ip) {
+    const f = this.fails.get(ip) || { n: 0, t: 0 };
+    if (f.n >= 8 && Date.now() - f.t < 600e3) return 429;
+    if (!this.env.ADMIN_PASSWORD) return 503;
+    if (req.headers.get("x-admin") !== this.env.ADMIN_PASSWORD) { this.fails.set(ip, { n: f.n + 1, t: Date.now() }); return 401; }
+    this.fails.delete(ip); return 0;
+  }
 
   async fetch(req) {
     const url = new URL(req.url), p = url.pathname, ip = req.headers.get("cf-connecting-ip") || "?";
     try {
       const b = req.method === "POST" ? await req.json() : {};
+      if (p === "/api/clubs") {
+        const n = {}; for (const r of this.sql.exec("SELECT club, COUNT(*) c FROM qs WHERE status='approved' AND rep<2 GROUP BY club").toArray()) n[r.club] = r.c;
+        return json({ leagues: LEAGUES, min: MIN_READY, clubs: CLUBS.map(c => ({ ...c, n: n[c.id] || 0 })) });
+      }
+      if (p === "/api/ch") {
+        const r = this.sql.exec("SELECT * FROM ch WHERE id=?", url.searchParams.get("id") || "").toArray()[0];
+        if (!r) return json({ error: "nf" }, 404);
+        return json({ club: r.club, nick: r.nick, score: r.score, max: r.max });
+      }
       if (p === "/api/start") {
         const c = CLUBS.find(x => x.id === b.club); if (!c) return json({ error: "club" }, 400);
         const now = Date.now(), h = (this.hits.get(ip) || []).filter(t => now - t < 3600e3);
-        if (h.length >= 15) return json({ error: "rate" }, 429);
+        if (h.length >= 30) return json({ error: "rate" }, 429);
         h.push(now); this.hits.set(ip, h);
-        try { await this.ensure(c); } catch { return json({ error: "gen" }, 503); }
-        const qs = this.pick(c);
-        if (qs.length < 10) return json({ error: "gen" }, 503);
-        const sid = crypto.randomUUID();
-        this.sess.set(sid, { club: c.id, qs, i: 0, t0: now, score: 0, done: false, sub: false, rep: new Set() });
+        let qs = null, ch = null;
+        if (b.c) {
+          const r = this.sql.exec("SELECT * FROM ch WHERE id=? AND club=?", String(b.c), c.id).toArray()[0];
+          if (r) {
+            const ids = JSON.parse(r.qids), live = new Map(this.live(c.id).map(q => [q.id, q]));
+            const got = ids.map(i => live.get(i)).filter(Boolean);
+            if (got.length >= 15) { qs = got.map(q => this.prep(q)); ch = { nick: r.nick, score: r.score, max: r.max }; }
+          }
+        }
+        if (!qs) { if (this.live(c.id).length < MIN_READY) return json({ error: "notready" }, 409); qs = this.pick(c.id); }
+        const sid = crypto.randomUUID(), max = qs.reduce((a, q) => a + q.d, 0);
+        this.sess.set(sid, { club: c.id, qs, i: 0, t0: now, score: 0, time: 0, max, done: false, sub: false, rep: new Set() });
         if (this.sess.size > 500) this.sess.delete(this.sess.keys().next().value);
-        return json({ sid, club: c, qs: qs.map(q => ({ t: q.t, d: q.d, q: q.q, o: q.o, limit: this.limit(q) })) });
+        return json({ sid, max, ch, qs: qs.map(q => ({ t: q.t, d: q.d, q: q.q, o: q.t === "mcq" ? q.o : undefined, limit: this.limit(q) })) });
       }
       if (p === "/api/answer") {
         const s = this.sess.get(b.sid); if (!s || s.done || b.i !== s.i) return json({ error: "session" }, 400);
         const q = s.qs[s.i], lim = this.limit(q), el = (Date.now() - s.t0) / 1000;
         let ok = false;
-        if (el <= lim + 1.5) ok = q.t === "mcq" ? b.a === q.a : judge(b.a, [q.a, ...(q.x || [])]);
-        const pts = ok ? Math.round(BASE[q.t][q.d - 1] * (0.5 + 0.5 * Math.max(0, 1 - el / lim))) : 0;
-        s.score += pts; s.i++; s.t0 = Date.now(); if (s.i >= s.qs.length) s.done = true;
-        return json({ ok, pts, total: s.score, answer: q.t === "mcq" ? q.o[q.a] : q.a, done: s.done });
+        if (el <= lim + 1.5) ok = q.t === "mcq" ? (Number.isInteger(b.a) && q.o[b.a] === q.a) : judge(b.a, [q.a, ...q.x]);
+        const pts = ok ? q.d : 0;
+        s.score += pts; s.time += Math.min(el, lim); s.i++; s.t0 = Date.now();
+        if (s.i >= s.qs.length) s.done = true;
+        return json({ ok, pts, total: s.score, answer: q.a, done: s.done, max: s.max });
       }
       if (p === "/api/report") {
         const s = this.sess.get(b.sid), q = s && s.qs[b.i]; if (!q || s.rep.has(b.i)) return json({ ok: true });
-        s.rep.add(b.i); this.sql.exec("UPDATE pool SET rep=rep+1 WHERE qid=?", q.id); return json({ ok: true });
+        s.rep.add(b.i); this.sql.exec("UPDATE qs SET rep=rep+1 WHERE id=?", q.id); return json({ ok: true });
       }
       if (p === "/api/submit") {
-        const s = this.sess.get(b.sid); const nick = String(b.nick || "").trim().slice(0, 16);
+        const s = this.sess.get(b.sid), nick = String(b.nick || "").trim().slice(0, 16);
         if (!s || !s.done || s.sub) return json({ error: "session" }, 400);
         if (nick.length < 2 || !nickOk(nick)) return json({ error: "nick" }, 400);
         s.sub = true;
-        this.sql.exec("INSERT INTO scores(club,nick,score,ts) VALUES(?,?,?,?) ON CONFLICT(club,nick) DO UPDATE SET score=MAX(score,excluded.score), ts=excluded.ts", s.club, nick, s.score, Date.now());
-        const best = this.sql.exec("SELECT score FROM scores WHERE club=? AND nick=?", s.club, nick).toArray()[0].score;
-        const rank = this.sql.exec("SELECT COUNT(*) c FROM scores WHERE club=? AND score>?", s.club, best).toArray()[0].c + 1;
-        return json({ rank, best });
+        this.sql.exec("INSERT INTO board(club,nick,score,time,ts) VALUES(?,?,?,?,?) ON CONFLICT(club,nick) DO UPDATE SET score=excluded.score,time=excluded.time,ts=excluded.ts WHERE excluded.score>board.score OR (excluded.score=board.score AND excluded.time<board.time)", s.club, nick, s.score, s.time, Date.now());
+        const r = this.sql.exec("SELECT score,time FROM board WHERE club=? AND nick=?", s.club, nick).toArray()[0];
+        const rank = this.sql.exec("SELECT COUNT(*) c FROM board WHERE club=? AND (score>? OR (score=? AND time<?))", s.club, r.score, r.score, r.time).toArray()[0].c + 1;
+        return json({ rank, best: r.score });
+      }
+      if (p === "/api/challenge") {
+        const s = this.sess.get(b.sid); if (!s || !s.done) return json({ error: "session" }, 400);
+        let nick = String(b.nick || "").trim().slice(0, 16); if (!nickOk(nick) || nick.length < 2) nick = "لاعب";
+        const id = Math.random().toString(36).slice(2, 8);
+        this.sql.exec("INSERT INTO ch(id,club,qids,nick,score,max) VALUES(?,?,?,?,?,?)", id, s.club, JSON.stringify(s.qs.map(q => q.id)), nick, s.score, s.max);
+        return json({ id });
       }
       if (p === "/api/board") {
-        const club = url.searchParams.get("club");
-        return json({ rows: this.sql.exec("SELECT nick, score FROM scores WHERE club=? ORDER BY score DESC, ts ASC LIMIT 100", club).toArray() });
+        return json({ rows: this.sql.exec("SELECT nick, score, time FROM board WHERE club=? ORDER BY score DESC, time ASC LIMIT 100", url.searchParams.get("club") || "").toArray() });
+      }
+      if (p.startsWith("/api/admin/")) {
+        const bad = this.admin(req, ip); if (bad) return json({ error: "auth" }, bad);
+        if (p === "/api/admin/list") {
+          let sq = "SELECT * FROM qs WHERE 1=1"; const a = [];
+          if (b.status) { sq += " AND status=?"; a.push(b.status); }
+          if (b.club) { sq += " AND club=?"; a.push(b.club); }
+          if (b.flag) sq += " AND rep>0";
+          const rows = this.sql.exec(sq + " ORDER BY club, d, id LIMIT 300", ...a).toArray().map(r => this.row(r));
+          const cnt = {}; for (const r of this.sql.exec("SELECT status, COUNT(*) c FROM qs GROUP BY status").toArray()) cnt[r.status] = r.c;
+          return json({ rows, cnt });
+        }
+        if (p === "/api/admin/set") {
+          if (!["approved", "pending", "rejected"].includes(b.status)) return json({ error: "bad" }, 400);
+          this.sql.exec("UPDATE qs SET status=?, rep=0 WHERE id=?", b.status, +b.id); return json({ ok: true });
+        }
+        if (p === "/api/admin/del") { this.sql.exec("DELETE FROM qs WHERE id=?", +b.id); return json({ ok: true }); }
+        if (p === "/api/admin/approveclub") {
+          this.sql.exec("UPDATE qs SET status='approved', rep=0 WHERE club=? AND status='pending'", String(b.club)); return json({ ok: true });
+        }
+        if (p === "/api/admin/add") {
+          const items = Array.isArray(b.items) ? b.items : [b.item]; let ok = 0, bad = 0;
+          const st = b.status === "approved" ? "approved" : "pending";
+          for (const it of items) { const c = clean(it); if (c) { this.ins(c, st); ok++; } else bad++; }
+          return json({ ok, bad });
+        }
       }
     } catch (e) { return json({ error: "server" }, 500); }
     return json({ error: "notfound" }, 404);
@@ -136,7 +171,6 @@ export class Hub extends DurableObject {
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
-    if (url.pathname === "/api/clubs") return json(CLUBS);
     if (url.pathname.startsWith("/api/")) return env.HUB.get(env.HUB.idFromName("main")).fetch(req);
     return env.ASSETS.fetch(req);
   },
