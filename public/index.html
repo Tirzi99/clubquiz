@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>تحدي الأندية</title>
+<style>
+:root{--bg:#0a1633;--card:#12224a;--line:#25396b;--ink:#f2f6ff;--mute:#9fb0d6;--red:#e63946;--ok:#2fbf71;--white:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;font-size:16px}
+.app{max-width:560px;margin:0 auto;padding:16px 14px 40px}
+.scr{display:none}.scr.on{display:block}
+h1{margin:18px 0 4px;font-size:30px}h1 b{color:var(--red)}
+.sub{color:var(--mute);margin:0 0 16px;line-height:1.6}
+input[type=text]{width:100%;border:1.5px solid var(--line);background:var(--card);color:var(--ink);border-radius:14px;padding:13px 14px;font:inherit}
+input:focus{outline:2px solid var(--red);outline-offset:0}
+.grp{color:var(--mute);font-size:13px;margin:16px 0 8px}
+.list{display:flex;flex-direction:column;gap:8px}
+.club{display:flex;justify-content:space-between;align-items:center;border:1.5px solid var(--line);background:var(--card);color:var(--ink);border-radius:14px;padding:12px 14px;font:inherit;cursor:pointer;text-align:start}
+.club small{color:var(--mute)}
+.btn{border:0;background:var(--red);color:#fff;font:inherit;font-weight:700;padding:14px;border-radius:14px;cursor:pointer;width:100%}
+.btn.w{background:var(--white);color:var(--bg)}
+.btn.g{background:transparent;border:1.5px solid var(--line);color:var(--ink);font-weight:600}
+.btn:disabled{opacity:.5}
+.stack{display:flex;flex-direction:column;gap:10px;margin-top:14px}
+.center{text-align:center}
+.ring{width:56px;height:56px;border-radius:50%;border:5px solid var(--line);border-top-color:var(--red);animation:sp 1s linear infinite;margin:50px auto 16px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.top{display:flex;justify-content:space-between;color:var(--mute);font-size:14px;margin:6px 0 10px}
+.bar{height:8px;background:var(--line);border-radius:99px;overflow:hidden}
+.bar i{display:block;height:100%;width:100%;background:var(--red);transform-origin:right}
+.qc{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;margin:14px 0;line-height:1.7;font-size:18px}
+.tag{display:inline-block;font-size:12px;border-radius:99px;padding:2px 10px;margin-bottom:8px;background:var(--line);color:var(--ink)}
+.tag.d3{background:var(--red)}
+.opts{display:flex;flex-direction:column;gap:10px}
+.opt{border:1.5px solid var(--line);background:var(--card);color:var(--ink);border-radius:14px;padding:14px;font:inherit;cursor:pointer;text-align:start}
+.opt.ok{background:var(--ok);border-color:var(--ok);color:#04210f}
+.opt.bad{background:var(--red);border-color:var(--red)}
+.rev{margin-top:14px;padding:14px;border-radius:14px;background:var(--card);border:1px solid var(--line);line-height:1.7}
+.rev b.ok{color:var(--ok)}.rev b.bad{color:var(--red)}
+.rev .rp{background:none;border:0;color:var(--mute);text-decoration:underline;font:inherit;font-size:13px;cursor:pointer;padding:0;margin-top:6px}
+.big{font-size:54px;font-weight:800;margin:6px 0}
+table{width:100%;border-collapse:collapse;margin-top:12px}
+td,th{padding:9px 6px;border-bottom:1px solid var(--line);text-align:start}
+th{color:var(--mute);font-weight:500;font-size:13px}
+tr.me td{background:rgba(230,57,70,.2)}
+.msg{color:#ff9aa2;text-align:center;min-height:1.3em;margin-top:10px}
+.foot{color:var(--mute);font-size:12.5px;text-align:center;margin-top:24px;line-height:1.7}
+</style>
+</head>
+<body>
+<div class="app">
+
+<section class="scr on" id="home">
+  <h1>تحدي <b>الأندية</b></h1>
+  <p class="sub">اختر ناديك وجاوب على 20 سؤالًا تتدرج في الصعوبة، ونافس على ترتيب أفضل 100 لاعب في كل نادي.</p>
+  <input type="text" id="q" placeholder="ابحث عن نادي (عربي أو إنجليزي)" autocomplete="off">
+  <div id="clubs"></div>
+  <div class="foot">الأسئلة مولّدة بالذكاء الاصطناعي وقد تحتوي أخطاء أحيانًا. إذا لاحظت سؤالًا خاطئًا اضغط «بلّغ».</div>
+</section>
+
+<section class="scr" id="club">
+  <h1 id="cn"></h1>
+  <p class="sub" id="cg"></p>
+  <div class="stack">
+    <button class="btn" id="start">ابدأ التحدي</button>
+    <button class="btn g" id="board">ترتيب أفضل 100</button>
+    <button class="btn g" id="back">رجوع</button>
+  </div>
+  <div class="msg" id="cmsg"></div>
+</section>
+
+<section class="scr center" id="load">
+  <div class="ring"></div>
+  <div id="ltxt">نجهز لك الأسئلة…</div>
+  <p class="sub">أول مرة لنادي جديد قد تأخذ حتى 40 ثانية.</p>
+</section>
+
+<section class="scr" id="quiz">
+  <div class="top"><span id="qn"></span><span id="qs"></span></div>
+  <div class="bar"><i id="tb"></i></div>
+  <div class="qc"><span class="tag" id="tag"></span><div id="qt"></div></div>
+  <div class="opts" id="opts"></div>
+  <div id="txt" style="display:none">
+    <input type="text" id="ans" placeholder="اكتب إجابتك" autocomplete="off" maxlength="40">
+    <div class="stack"><button class="btn" id="sub">تأكيد</button></div>
+  </div>
+  <div id="rev"></div>
+</section>
+
+<section class="scr center" id="res">
+  <p class="sub" id="rc"></p>
+  <div class="big" id="rs"></div>
+  <p class="sub">نقطة</p>
+  <div id="subbox" class="stack">
+    <input type="text" id="nick" placeholder="اسمك المستعار في الترتيب" maxlength="16" autocomplete="off">
+    <button class="btn" id="save">سجّل نتيجتي</button>
+  </div>
+  <div class="msg" id="rmsg"></div>
+  <div id="rrank"></div>
+  <div class="stack"><button class="btn w" id="again">العب مرة ثانية</button><button class="btn g" id="home2">كل الأندية</button></div>
+</section>
+
+<section class="scr" id="bd">
+  <h1 id="bt"></h1>
+  <div id="bl"></div>
+  <div class="stack"><button class="btn g" id="bb">رجوع</button></div>
+</section>
+
+</div>
+<script>
+(function(){
+var $=function(i){return document.getElementById(i)};
+var clubs=[],club=null,S=null,cur=0,tm=null,locked=false,myNick="";
+try{myNick=localStorage.getItem("nick")||""}catch(e){}
+function show(i){["home","club","load","quiz","res","bd"].forEach(function(s){$(s).classList.toggle("on",s===i)});window.scrollTo(0,0)}
+function api(p,b){return fetch(p,b===undefined?{}:{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(b)}).then(function(r){return r.json().then(function(j){if(!r.ok)throw j;return j})})}
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+
+function renderClubs(){
+  var f=$("q").value.trim().toLowerCase(),box=$("clubs");box.innerHTML="";
+  var list=clubs.filter(function(c){return !f||c.en.toLowerCase().indexOf(f)>=0||c.ar.indexOf(f)>=0||c.g.indexOf(f)>=0});
+  var last="",cont=null;
+  list.forEach(function(c){
+    if(c.g!==last){last=c.g;box.appendChild(el("div","grp",c.g));cont=el("div","list");box.appendChild(cont)}
+    var b=el("button","club");b.appendChild(el("span","",c.ar));b.appendChild(el("small","",c.en));
+    b.onclick=function(){pick(c)};cont.appendChild(b);
+  });
+  if(!list.length)box.appendChild(el("div","grp","ما لقينا نادي بهذا الاسم."));
+}
+function pick(c){club=c;$("cn").textContent=c.ar;$("cg").textContent=c.en+" — "+c.g;$("cmsg").textContent="";show("club")}
+$("q").addEventListener("input",renderClubs);
+$("back").onclick=function(){show("home")};
+$("home2").onclick=function(){show("home")};
+$("again").onclick=function(){start()};
+$("start").onclick=function(){start()};
+$("bb").onclick=function(){show("club")};
+
+function start(){
+  show("load");$("ltxt").textContent="نجهز لك أسئلة "+club.ar+"…";
+  api("/api/start",{club:club.id}).then(function(d){
+    S={sid:d.sid,qs:d.qs,total:0};cur=0;show("quiz");ask();
+  }).catch(function(e){
+    show("club");$("cmsg").textContent=e&&e.error==="rate"?"وصلت للحد الأقصى هذه الساعة، حاول لاحقًا.":"تعذر تجهيز الأسئلة الآن، حاول مرة أخرى بعد قليل."
+  });
+}
+function ask(){
+  var q=S.qs[cur];locked=false;
+  $("qn").textContent="السؤال "+(cur+1)+" من "+S.qs.length;$("qs").textContent="النقاط: "+S.total;
+  var tg=$("tag");tg.textContent=q.d===1?"سهل":q.d===2?"متوسط":"صعب";tg.className="tag"+(q.d===3?" d3":"");
+  $("qt").textContent=q.q;$("rev").innerHTML="";
+  var ob=$("opts");ob.innerHTML="";
+  if(q.t==="mcq"){
+    $("txt").style.display="none";
+    q.o.forEach(function(t,i){var b=el("button","opt",t);b.onclick=function(){submit(i)};ob.appendChild(b)});
+  }else{
+    $("txt").style.display="block";$("ans").value="";$("ans").disabled=false;$("sub").disabled=false;$("ans").focus();
+  }
+  var bar=$("tb");bar.style.transition="none";bar.style.transform="scaleX(1)";
+  void bar.offsetWidth;bar.style.transition="transform "+q.limit+"s linear";bar.style.transform="scaleX(0)";
+  clearTimeout(tm);tm=setTimeout(function(){submit(null)},q.limit*1000);
+}
+$("sub").onclick=function(){submit($("ans").value)};
+$("ans").addEventListener("keydown",function(e){if(e.key==="Enter"&&!e.isComposing){e.preventDefault();submit($("ans").value)}});
+
+function submit(a){
+  if(locked)return;locked=true;clearTimeout(tm);
+  var bar=$("tb"),w=getComputedStyle(bar).transform;bar.style.transition="none";bar.style.transform=w;
+  var q=S.qs[cur];$("ans").disabled=true;$("sub").disabled=true;
+  api("/api/answer",{sid:S.sid,i:cur,a:a}).then(function(r){
+    S.total=r.total;$("qs").textContent="النقاط: "+S.total;
+    if(q.t==="mcq"){
+      var bs=$("opts").children;
+      for(var i=0;i<bs.length;i++){bs[i].disabled=true;if(bs[i].textContent===r.answer)bs[i].classList.add("ok");else if(i===a)bs[i].classList.add("bad")}
+    }
+    var rv=$("rev");rv.innerHTML="";var box=el("div","rev");
+    box.appendChild(el("b",r.ok?"ok":"bad",r.ok?("إجابة صحيحة! +"+r.pts):(a===null?"انتهى الوقت":"إجابة خاطئة")));
+    box.appendChild(el("div","","الإجابة الصحيحة: "+r.answer));
+    var rp=el("button","rp","بلّغ عن سؤال خاطئ");rp.onclick=function(){api("/api/report",{sid:S.sid,i:cur-0}).catch(function(){});rp.textContent="شكرًا على التبليغ";rp.disabled=true};
+    box.appendChild(rp);
+    var nx=el("button","btn",r.done?"شوف نتيجتك":"التالي");nx.style.marginTop="12px";
+    var idx=cur;rp.onclick=function(){api("/api/report",{sid:S.sid,i:idx}).catch(function(){});rp.textContent="شكرًا على التبليغ";rp.disabled=true};
+    nx.onclick=function(){if(r.done)finish();else{cur++;ask()}};
+    box.appendChild(nx);rv.appendChild(box);nx.scrollIntoView({block:"nearest"});
+  }).catch(function(){show("club");$("cmsg").textContent="انتهت الجلسة، ابدأ من جديد."});
+}
+function finish(){
+  show("res");$("rc").textContent=club.ar;$("rs").textContent=S.total;
+  $("subbox").style.display="flex";$("rmsg").textContent="";$("rrank").innerHTML="";$("nick").value=myNick;$("save").disabled=false;
+}
+$("save").onclick=function(){
+  var n=$("nick").value.trim();if(n.length<2){$("rmsg").textContent="اكتب اسمًا من حرفين على الأقل.";return}
+  $("save").disabled=true;
+  api("/api/submit",{sid:S.sid,nick:n}).then(function(r){
+    myNick=n;try{localStorage.setItem("nick",n)}catch(e){}
+    $("subbox").style.display="none";$("rmsg").textContent="";
+    $("rrank").appendChild(el("p","sub","ترتيبك في "+club.ar+": #"+r.rank+" (أفضل نتيجة لك: "+r.best+")"));
+    var b=el("button","btn g","شوف الترتيب");b.onclick=openBoard;$("rrank").appendChild(b);
+  }).catch(function(e){$("save").disabled=false;$("rmsg").textContent=e&&e.error==="nick"?"الاسم غير مسموح، اختر اسمًا آخر.":"تعذر الحفظ، حاول مرة أخرى."});
+};
+function openBoard(){
+  show("bd");$("bt").textContent="أفضل 100 — "+club.ar;var bl=$("bl");bl.textContent="جاري التحميل…";
+  api("/api/board?club="+encodeURIComponent(club.id)).then(function(d){
+    bl.innerHTML="";
+    if(!d.rows.length){bl.appendChild(el("p","sub","ما في نتائج بعد. كن أول واحد!"));return}
+    var t=el("table"),h=el("tr");["#","الاسم","النقاط"].forEach(function(x){h.appendChild(el("th","",x))});t.appendChild(h);
+    d.rows.forEach(function(r,i){var tr=el("tr",r.nick===myNick?"me":"");tr.appendChild(el("td","",String(i+1)));tr.appendChild(el("td","",r.nick));tr.appendChild(el("td","",String(r.score)));t.appendChild(tr)});
+    bl.appendChild(t);
+  }).catch(function(){bl.textContent="تعذر تحميل الترتيب."});
+}
+$("board").onclick=openBoard;
+
+api("/api/clubs").then(function(c){clubs=c;renderClubs()}).catch(function(){$("clubs").textContent="تعذر تحميل الأندية."});
+})();
+</script>
+</body>
+</html>
