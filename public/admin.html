@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>إدارة الأسئلة</title>
+<style>
+:root{--bg:#0a1633;--card:#12224a;--line:#25396b;--ink:#f2f6ff;--mute:#9fb0d6;--red:#e63946;--ok:#2fbf71;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,Tahoma,sans-serif}
+.app{max-width:700px;margin:0 auto;padding:14px 14px 60px}
+input,select,textarea{width:100%;border:1.5px solid var(--line);background:var(--card);color:var(--ink);border-radius:12px;padding:11px 12px;font:inherit;margin-top:8px}
+textarea{min-height:90px}
+.b{border:0;background:var(--red);color:#fff;font:inherit;font-weight:700;padding:10px 14px;border-radius:12px;cursor:pointer}
+.b.g{background:transparent;border:1.5px solid var(--line);color:var(--ink);font-weight:500}
+.b.ok{background:var(--ok);color:#04210f}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.q{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:10px;line-height:1.7}
+.q small{color:var(--mute)}.warn{color:#ffb454}
+.hide{display:none}
+h2{margin:18px 0 0}
+.msg{color:var(--mute);margin-top:8px}
+</style>
+</head>
+<body><div class="app">
+<h1>إدارة الأسئلة</h1>
+<div id="login"><input type="password" id="pw" placeholder="كلمة السر"><div class="row"><button class="b" id="in">دخول</button></div><div class="msg" id="lm"></div></div>
+
+<div id="main" class="hide">
+  <div class="row" id="tabs"></div>
+  <select id="fc"></select>
+  <div class="row"><button class="b g" id="flag">البلاغات فقط</button><button class="b ok" id="all">اعتماد كل المعلّق للنادي</button></div>
+  <div class="msg" id="cnt"></div>
+  <div id="list"></div>
+
+  <h2>إضافة سؤال</h2>
+  <select id="ac"></select>
+  <select id="at"><option value="mcq">اختيارات</option><option value="text">كتابة</option></select>
+  <select id="ad"><option value="1">سهل (نقطة)</option><option value="2">متوسط (نقطتان)</option><option value="3">صعب (3 نقاط)</option></select>
+  <textarea id="aq" placeholder="نص السؤال"></textarea>
+  <input id="aa" placeholder="الإجابة الصحيحة">
+  <input id="ao" placeholder="للاختيارات: 3 خيارات خاطئة مفصولة بفاصلة ،">
+  <input id="ax" placeholder="للكتابة: إجابات مقبولة أخرى مفصولة بفاصلة ،">
+  <div class="row"><button class="b" id="add">إضافة (معتمد مباشرة)</button></div>
+
+  <h2>استيراد ملف أسئلة (JSON)</h2>
+  <textarea id="imp" placeholder='[{"club":"Al-Hilal","t":"mcq","d":1,"q":"...","o":["..","..","..",".."],"a":".."}]'></textarea>
+  <div class="row"><button class="b g" id="imb">استيراد كمعلّق للمراجعة</button></div>
+  <div class="msg" id="am"></div>
+</div>
+</div>
+<script>
+(function(){
+var $=function(i){return document.getElementById(i)},pw="",st="pending",flag=false,clubs=[];
+try{pw=sessionStorage.getItem("pw")||""}catch(e){}
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function api(p,b){return fetch(p,{method:"POST",headers:{"content-type":"application/json","x-admin":pw},body:JSON.stringify(b||{})}).then(function(r){return r.json().then(function(j){if(!r.ok)throw j;return j})})}
+function opts(sel,all){sel.innerHTML="";if(all)sel.appendChild(new Option("كل الأندية",""));clubs.forEach(function(c){sel.appendChild(new Option(c.ar+" — "+c.en,c.id))})}
+function enter(){
+  fetch("/api/clubs").then(function(r){return r.json()}).then(function(d){
+    clubs=d.clubs;opts($("fc"),true);opts($("ac"),false);
+    return api("/api/admin/list",{status:"pending"});
+  }).then(function(){$("login").className="hide";$("main").className="";try{sessionStorage.setItem("pw",pw)}catch(e){}tabs();load()})
+  .catch(function(e){$("lm").textContent=e&&e.error==="noadmin"?"لم تُضف كلمة السر ADMIN_PASSWORD في Cloudflare.":"كلمة السر غير صحيحة.";});
+}
+$("in").onclick=function(){pw=$("pw").value;enter()};
+if(pw)enter();
+function tabs(){
+  var t=$("tabs");t.innerHTML="";
+  [["pending","بانتظار المراجعة"],["approved","المعتمدة"],["rejected","المرفوضة"]].forEach(function(x){
+    var b=el("button","b"+(x[0]===st&&!flag?"":" g"),x[1]);b.onclick=function(){st=x[0];flag=false;tabs();load()};t.appendChild(b);
+  });
+}
+$("fc").onchange=load;
+$("flag").onclick=function(){flag=!flag;tabs();load()};
+function load(){
+  api("/api/admin/list",{status:flag?"":st,club:$("fc").value,flag:flag}).then(function(d){
+    $("cnt").textContent="معتمد: "+(d.cnt.approved||0)+" • معلّق: "+(d.cnt.pending||0)+" • مرفوض: "+(d.cnt.rejected||0)+" — المعروض: "+d.rows.length;
+    var L=$("list");L.innerHTML="";
+    d.rows.forEach(function(r){
+      var c=el("div","q"),cl=clubs.filter(function(x){return x.id===r.club})[0];
+      c.appendChild(el("small","",(cl?cl.ar:r.club)+" • "+(r.t==="mcq"?"اختيارات":"كتابة")+" • صعوبة "+r.d+(r.rep?" • بلاغات: "+r.rep:"")));
+      if(r.v)c.appendChild(el("div","warn","⚠ يحتاج تحقق إضافي قبل الاعتماد"));
+      c.appendChild(el("div","",r.q));
+      if(r.t==="mcq")c.appendChild(el("small","","الخيارات: "+r.o.join(" | ")));
+      c.appendChild(el("div","","✅ "+r.a+(r.x.length?" (مقبول أيضًا: "+r.x.join("، ")+")":"")));
+      var row=el("div","row");
+      [["اعتماد","approved","b ok"],["رفض","rejected","b g"],["معلّق","pending","b g"]].forEach(function(a){
+        var b=el("button",a[2],a[0]);b.onclick=function(){api("/api/admin/set",{id:r.id,status:a[1]}).then(load)};row.appendChild(b)});
+      var del=el("button","b g","حذف");del.onclick=function(){if(del.textContent==="حذف"){del.textContent="تأكيد الحذف؟";return}api("/api/admin/del",{id:r.id}).then(load)};
+      row.appendChild(del);c.appendChild(row);L.appendChild(c);
+    });
+  }).catch(function(){$("cnt").textContent="خطأ في التحميل."});
+}
+var allb=$("all");
+allb.onclick=function(){
+  var c=$("fc").value;if(!c){$("cnt").textContent="اختر ناديًا أولًا.";return}
+  if(allb.textContent.indexOf("اعتماد")===0){allb.textContent="تأكيد: اعتماد الكل؟";return}
+  allb.textContent="اعتماد كل المعلّق للنادي";api("/api/admin/approveclub",{club:c}).then(load);
+};
+$("add").onclick=function(){
+  var split=function(s){return s.split(/[,،]/).map(function(x){return x.trim()}).filter(Boolean)};
+  var it={club:$("ac").value,t:$("at").value,d:+$("ad").value,q:$("aq").value,a:$("aa").value.trim()};
+  if(it.t==="mcq")it.o=[it.a].concat(split($("ao").value));else it.x=split($("ax").value);
+  api("/api/admin/add",{item:it,status:"approved"}).then(function(r){$("am").textContent=r.ok?"تمت الإضافة ✅":"السؤال غير صالح (تأكد من 4 خيارات مختلفة).";if(r.ok){$("aq").value="";$("aa").value="";$("ao").value="";$("ax").value="";load()}});
+};
+$("imb").onclick=function(){
+  var items;try{items=JSON.parse($("imp").value)}catch(e){$("am").textContent="الملف ليس JSON صالحًا.";return}
+  api("/api/admin/add",{items:items,status:"pending"}).then(function(r){$("am").textContent="تم استيراد "+r.ok+" وتخطي "+r.bad;$("imp").value="";load()});
+};
+})();
+</script>
+</body></html>
